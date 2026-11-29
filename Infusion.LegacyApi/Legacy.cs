@@ -709,11 +709,86 @@ namespace Infusion.LegacyApi
             eventJournalSource.Publish(new SkillRequestedEvent(skill));
         }
 
+        // Like Yoko Injection: find the nearest door on the client side and double click it
+        // (opens a closed door, closes an open one). The UO client 'open door' macro
+        // (packet 0x12 0x58) is not used: on Sphere the server picks a door that is not
+        // the nearest one and sometimes nothing happens.
+        public static int OpenDoorMaxDistance { get; set; } = 2;
+        public static int OpenDoorMaxZDifference { get; set; } = 15;
+
         public void OpenDoor()
         {
             NotifyAction();
 
-            Server.OpenDoor();
+            var door = FindNearestDoor();
+            if (door != null)
+                Server.DoubleClick(door.Id);
+            else
+                ClientPrint("No door nearby");
+        }
+
+        // Door graphics (Sphere TYPE=t_door / t_door_open). Each set has 16 graphics
+        // starting at the base: even offset from the base = closed, odd = open.
+        private static readonly ushort[] doorBases =
+        {
+            0x00E8, 0x0314, 0x0324, 0x0334, 0x0344, 0x0354,
+            0x0675, 0x0685, 0x0695, 0x06A5, 0x06B5, 0x06C5, 0x06D5, 0x06E5,
+            0x0824, 0x0839, 0x084C, 0x0866,
+            0x1FED
+        };
+
+        public static bool IsDoor(ModelId type, out bool closed)
+        {
+            foreach (var doorBase in doorBases)
+            {
+                int offset = type.Value - doorBase;
+                if (offset >= 0 && offset < 16)
+                {
+                    closed = offset % 2 == 0;
+                    return true;
+                }
+            }
+
+            closed = false;
+            return false;
+        }
+
+        // Nearest door (tiles, then exact distance); a closed door wins a tie.
+        private Item FindNearestDoor()
+        {
+            var me = Me.Location;
+            Item best = null;
+            bool bestClosed = false;
+            int bestDistance = int.MaxValue;
+            int bestExact = int.MaxValue;
+
+            foreach (var item in Items)
+            {
+                if (!item.IsOnGround || !IsDoor(item.Type, out bool closed))
+                    continue;
+
+                int dx = item.Location.X - me.X;
+                int dy = item.Location.Y - me.Y;
+                int distance = Math.Max(Math.Abs(dx), Math.Abs(dy));
+                if (distance > OpenDoorMaxDistance || Math.Abs(item.Location.Z - me.Z) > OpenDoorMaxZDifference)
+                    continue;
+
+                int exact = dx * dx + dy * dy;
+                bool better = best == null
+                    || distance < bestDistance
+                    || (distance == bestDistance && exact < bestExact)
+                    || (distance == bestDistance && exact == bestExact && closed && !bestClosed);
+
+                if (better)
+                {
+                    best = item;
+                    bestClosed = closed;
+                    bestDistance = distance;
+                    bestExact = exact;
+                }
+            }
+
+            return best;
         }
 
         public void ClientPrint(string message, string name, ObjectId itemId, ModelId itemModel, SpeechType type,
